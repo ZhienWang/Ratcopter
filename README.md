@@ -1179,3 +1179,68 @@ python tools/serve.py
   Chrome, a build with every column an obstacle showed pyramids and humps
   riding in on both lanes; a theme switch re-skinned every obstacle in the
   harness (16 of 16).
+
+## 2026-09-29 — commit `TBD` ("World tour: eight city stages on a linear map")
+
+- **"generate 8 stages, with each stage representing a place in the world.
+  give a linear map progression system starting from level 1"**
+  *Eight cities, eastward round the world:* New York, Rio de Janeiro, Paris,
+  Rome, Cairo, Agra, Tokyo, Sydney. London was the obvious second stop but
+  sits 2-3 degrees from Paris, too close for two nodes on the map; Rio adds a
+  continent instead. Each stage is one full 5-round match against the AI;
+  beating it (a tie does not count) unlocks the next city. Progress is the
+  first uncleared stage, saved as `unlocked=N` in `progress.txt` beside
+  `bestscore.txt`; it runs to 9 once Sydney is beaten.
+
+  *The map.* The game now opens on a world map (`map_world.png`, a 2-degree
+  pixel grid rasterised from rough coastline polygons) with the route drawn
+  over it: cleared cities gold, the next one green, locked ones grey. Tap a
+  city to select it and again, PLAY, or the flap key to race there; the arrow
+  keys walk the route. Winning a match and tapping returns to the map with
+  the new city selected; losing retries the same city. The SEWER/SURFACE
+  theme toggle is gone -- a stage decides the look now -- and its slot is a
+  MAP button (ignored mid-round) with the current city's name under it.
+
+  *Look.* `tools/make_stages.py` draws each city's background (a banded sky
+  for a different time of day, clouds, a filler skyline, and the landmark:
+  Statue of Liberty and Empire State, Christ the Redeemer and Sugarloaf,
+  Eiffel Tower, Colosseum, Giza, Taj Mahal, Tokyo Tower with Fuji, the Opera
+  House under the Harbour Bridge) and a ground strip laid out like
+  `land.png`, all at half size and doubled like the originals. Each stage
+  also picks its pipe skins and which existing obstacle kit (clay brick /
+  silt mound, or sandstone / grassy hill) it uses, so no pipe or obstacle art
+  was redrawn. The old sewer and surface backgrounds are no longer loaded
+  but are kept.
+
+  *Difficulty* is per stage, as multipliers over `gameSetting.csv` rather
+  than new CSV rows, in the `STAGE` table at the top of `main.lua`:
+
+  | # | City | gap | ramp | hazard | speed | AI crash chance |
+  |---|------|-----|------|--------|-------|-----------------|
+  | 1 | New York | 1.15 | 0.75 | 0.40 | 1.00 | 30-45% |
+  | 2 | Rio | 1.10 | 0.90 | 0.55 | 1.02 | 26-40% |
+  | 3 | Paris | 1.05 | 1.00 | 0.70 | 1.04 | 22-36% |
+  | 4 | Rome | 1.00 | 1.15 | 0.85 | 1.06 | 18-32% |
+  | 5 | Cairo | 1.00 | 1.30 | 1.00 | 1.08 | 15-28% |
+  | 6 | Agra | 0.97 | 1.50 | 1.15 | 1.10 | 12-24% |
+  | 7 | Tokyo | 0.94 | 1.75 | 1.30 | 1.13 | 9-20% |
+  | 8 | Sydney | 0.90 | 2.00 | 1.50 | 1.16 | 6-15% |
+
+  `gap` scales the opening, `ramp` how fast the round's difficulty clock
+  runs (so later cities reach paired pipes, tightening and breathers
+  sooner), `hazard` the clamp/breather/drift/shape/obstacle chances (each
+  capped at 1), `speed` the scroll, and the AI crash chance replaces the old
+  fixed 15-30% handicap. Rome and Cairo sit closest to the old tuning. These are first-pass
+  numbers: unlike the 09-28 obstacle work they have not been run through the
+  bot harness.
+
+  *Locals.* `main()` was at 197 of Lua's 200 locals. Everything new lives in
+  the one `STAGE` table, and the map is built inside a `do` block; removing
+  the theme toggle and the two AI-loss constants leaves the count lower
+  than before.
+
+  *How it was checked.* Built with `repack_html5.py` and run in headless
+  Chrome at 960x540: the map renders with the route and the New York node
+  selected, space enters the stage overlay and starts play, and both lanes
+  show the New York art with coins and flapping working. The win-to-unlock
+  path and the later cities were not played through in the browser.

@@ -248,3 +248,36 @@ ramp_teeth_by,45
 # they come in once most columns have two.
 ramp_breathe_from,45
 ramp_breathe_by,90
+
+# ---- Star coins ----
+# Now and then a coin comes in as a spinning gold star. It sends no pipe;
+# taking it makes that bird invincible for a few seconds -- pipes, flies and
+# the red death line all pass it by. It glows gold and blinks just before
+# running out.
+
+# star_coin_chance: chance from 0 to 1 that a coin spawn is a star instead.
+# 0 turns stars off.
+star_coin_chance,0.06
+
+# star_invincible_time: seconds of invincibility a star gives.
+star_invincible_time,3
+
+# ---- Flies ----
+# Every fly_roll_interval seconds of a round a chance is rolled to send a fly
+# across from right to left. The chance starts at fly_chance_start and climbs
+# by fly_chance_step each roll, up to fly_chance_max, and starts over every
+# round. A fly is sent down both lanes at the same height, and touching one
+# kills the bird. Set fly_chance_start and fly_chance_step to 0 to turn them
+# off.
+
+# fly_roll_interval: seconds between rolls. Values under 1 are clamped to 1.
+fly_roll_interval,15
+
+# fly_chance_start: chance on the first roll of a round.
+fly_chance_start,0.05
+
+# fly_chance_step: how much the chance grows with each roll after that.
+fly_chance_step,0.05
+
+# fly_chance_max: the most the chance can reach.
+fly_chance_max,0.40
