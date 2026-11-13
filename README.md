@@ -1318,3 +1318,39 @@ python tools/serve.py
   ground strip are untouched, so they now sit visibly in front of the
   scenery. Checked by compositing each city's real pipe, pilot and coin
   over its background before and after.
+- **"provide some 16bit music and sound whereever you see fit, using my
+  ImageGenFarm. Use an upbeat tune similar to the 90s gaming"**
+  `tools/make_audio.py`. *Music* is ACE-Step from ImageGenFarm, prompted as
+  original 16-bit-era chiptune: a menu theme (pilot select and map), three
+  race themes by region (Americas, Europe/Africa, Asia/Pacific; a theme
+  keeps playing across a match's rounds), and win/lose jingles at match
+  end. Loops are made by crossfading each track's tail into its head.
+  Seeds were chosen by a numeric screen (spectral flatness to rule out the
+  static ACE-Step can produce, onset tempo against the asked BPM), not by
+  ear, so a listen-through is still owed.
+  *Effects* are synthesised in the script (square/triangle/noise with
+  envelopes and pitch slides): AudioLDM2 from the farm was tried first and
+  gave diffuse noise, with different prompts coming out nearly identical.
+  New: menu blip and confirm, VS impact, map flight whirr, power-up (star,
+  ZIPPY's boost), slam (TANK). Flap, pipe point, crash and dash are
+  replaced -- the old .caf/.aif ones never decoded in browsers (headless
+  Chrome logged five decode failures), so the web build had been silent
+  apart from the coin. Those files are deleted; the coin's MP3 stays.
+  Browsers hold audio until the first input, so any click/key/touch
+  re-starts the current loop if its channel is silent (`SND.kick`).
+- **"make the game best of 3, and also elimination based only. Just show
+  the score at the end for fun."**
+  A round goes to whoever is still flying when the other crashes; first to
+  2 rounds (`WINS_NEEDED`, replacing `TOTAL_ROUNDS`) takes the match and
+  clears the city. A double crash counts for nobody and is flown again.
+  Points still accumulate but decide nothing: the lanes' live point
+  counters are hidden and the totals appear only on the match-over screen.
+  *Checked* in headless Chrome: losing two rounds gives "AI TAKES ROUND 1",
+  then "AI WINS THE RACE 0-2" with the points line; no page or audio errors.
+- **"add unlock all levels in the menu for debug"**
+  A red "DEBUG: UNLOCK ALL" button at the bottom left of the world map sets
+  `STAGE.unlocked` to the last city (all eight playable, Sydney still "next")
+  and saves it like a real unlock, so it survives reloads; clearing the
+  site's data starts the tour over. Checked in headless Chrome: one click
+  turns the route gold and the arrow keys reach Sydney. Remove the block
+  after the PLAY button in the map's `do` block before a public release.

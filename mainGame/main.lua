@@ -4,8 +4,11 @@
 -- right with horizontally-flipped artwork). Neither lane spawns pipes on
 -- its own: every pipe on your screen was earned by the AI collecting a
 -- coin, and every pipe on the AI's screen was earned by you.
--- The match is 5 rounds; whoever has the higher accumulated
--- score after round 5 wins. Matches are stages on a world tour -- eight
+-- A match is best of 3 on elimination alone: a round goes to whoever is
+-- still flying when the other crashes (a double crash counts for nobody and
+-- is replayed), and the first to 2 rounds takes it. Points are not part of
+-- the result; they are tallied and shown at the end just for fun.
+-- Matches are stages on a world tour -- eight
 -- cities picked from a map, each harder than the last -- and winning one
 -- unlocks the next (see STAGE).
 -- ============================================================
@@ -184,16 +187,78 @@ local dieSound, hitSound, pointSound, swooshingSound, wingSound, boomSound
 local COIN_SOUND_CHANNEL = 1
 local COIN_SOUND_VOLUME = 0.3 -- against 1.0 for everything else
 
-local function loadSounds()
-  dieSound = audio.loadSound("Sounds/sfx_die.caf")
-  hitSound = audio.loadSound("Sounds/sfx_hit.caf")
-  pointSound = audio.loadSound("Sounds/sfx_point.aif")
-  swooshingSound = audio.loadSound("Sounds/sfx_swooshing.caf")
-  wingSound = audio.loadSound("Sounds/sfx_wing.caf")
-  boomSound = audio.loadSound("Sounds/sfx_boom.mp3")
+-- ---------- 16-bit music and effects ----------
+-- From tools/make_audio.py (ImageGenFarm's ACE-Step and AudioLDM2), all MP3:
+-- the browser build could not decode the old .caf/.aif effects, so the flap,
+-- point, hit and dash used to be silent there. Channel 2 is the music's own,
+-- reserved next to the coin's channel 1 so effects never cut it off.
+-- `track` is what is playing; asking for it again leaves it running, which
+-- is how a race theme carries on across the five rounds of a match.
+local SND = {
+  sfx = {},
+  MUSIC_CH = 2,
+  MUSIC_VOLUME = 0.42,
+  -- each city's race theme, by region
+  race = { newyork = "race_americas", rio = "race_americas", paris = "race_europe",
+           rome = "race_europe", cairo = "race_europe", agra = "race_asia",
+           tokyo = "race_asia", sydney = "race_asia" },
+}
 
-  audio.reserveChannels(COIN_SOUND_CHANNEL)
+SND.play = function(name)
+  if SND.sfx[name] then audio.play(SND.sfx[name]) end
+end
+
+SND.music = function(name)
+  if SND.track == name then return end
+  SND.track = name
+  audio.stop(SND.MUSIC_CH)
+  if SND.stream then
+    audio.dispose(SND.stream)
+    SND.stream = nil
+  end
+  if not name then return end
+  local jingle = name == "win" or name == "lose"
+  SND.stream = audio.loadStream("Sounds/music_" .. name .. ".mp3")
+  audio.play(SND.stream, { channel = SND.MUSIC_CH, loops = jingle and 0 or -1, fadein = jingle and 0 or 400 })
+end
+
+-- Browsers hold audio back until the page's first click or key, so the
+-- menu theme asked for at boot may never have started. Any input re-asks for
+-- the current loop if its channel is silent (never for a finished jingle).
+SND.kick = function()
+  local t = SND.track
+  if t and t ~= "win" and t ~= "lose" and not audio.isChannelPlaying(SND.MUSIC_CH) then
+    SND.track = nil
+    SND.music(t)
+  end
+end
+Runtime:addEventListener("mouse", function(e)
+  if e.isPrimaryButtonDown or e.isSecondaryButtonDown then SND.kick() end
+  return false
+end)
+Runtime:addEventListener("key", function(e)
+  if e.phase == "down" then SND.kick() end
+  return false
+end)
+Runtime:addEventListener("touch", function(e)
+  if e.phase == "began" then SND.kick() end
+  return false
+end)
+
+local function loadSounds()
+  dieSound = audio.loadSound("Sounds/sfx16_crash.mp3")
+  hitSound = audio.loadSound("Sounds/sfx16_crash.mp3")
+  pointSound = audio.loadSound("Sounds/sfx16_coin.mp3")
+  swooshingSound = audio.loadSound("Sounds/sfx16_dash.mp3")
+  wingSound = audio.loadSound("Sounds/sfx16_flap.mp3")
+  boomSound = audio.loadSound("Sounds/sfx_boom.mp3")
+  for _, name in ipairs({ "select", "confirm", "powerup", "slam", "vs", "fly" }) do
+    SND.sfx[name] = audio.loadSound("Sounds/sfx16_" .. name .. ".mp3")
+  end
+
+  audio.reserveChannels(SND.MUSIC_CH) -- 1 (the coin's) and 2 (music)
   audio.setVolume(COIN_SOUND_VOLUME, { channel = COIN_SOUND_CHANNEL })
+  audio.setVolume(SND.MUSIC_VOLUME, { channel = SND.MUSIC_CH })
 end
 
 -- Plays the coin-launch sound, restarting it if it's still going. audio.play
@@ -380,7 +445,7 @@ end
 local BIRD_LOCAL_X = 90 * LANE_SCALE
 local PIPE_SPAWN_X = LANE_W + 40
 local TICK_DT = 0.025
-local TOTAL_ROUNDS = 5
+local WINS_NEEDED = 2 -- best of 3
 local AI_DELAY_TICKS = 4 -- 4 * 25ms tick = 100ms reaction lag on the AI's controller
 
 -- Deliberate handicap so the AI doesn't just win every round outright: every
@@ -736,8 +801,10 @@ end
 -- ---------- Match state ----------
 local match = {
   round = 1,
-  playerTotal = 0,
+  playerTotal = 0, -- points, summed over the match only for the end screen
   aiTotal = 0,
+  playerWins = 0, -- rounds won; WINS_NEEDED of these takes the match
+  aiWins = 0,
   bestTotal = 0,
   phase = "ready", -- select | map | flight | vs | ready | playing | roundover | matchover
   won = false, -- set at matchover: did the player clear the stage?
@@ -940,6 +1007,9 @@ local function buildLaneVisuals(lane)
   lane.scoreText.x = laneDisplayX(lane, LANE_W / 2)
   lane.scoreText.y = 50
   lane.scoreText:setFillColor(1, 1, 1)
+  -- points no longer decide anything (elimination does), so they are kept
+  -- off the field and only shown on the match-over screen
+  lane.scoreText.isVisible = false
 
   lane.label = display.newText({ text = lane.isAI and "AI" or "YOU", x = 0, y = 0, font = "Assets/troika.otf", fontSize = 20 })
   g:insert(lane.label)
@@ -1396,9 +1466,11 @@ CHAR.flap = function(lane)
   if c.double and quick then
     lane.velocityY = FLAP_VY * c.double
     CHAR.pop(lane, "BOOST!")
+    SND.play("powerup")
   elseif c.slam and quick then
     lane.velocityY = c.slam
     CHAR.pop(lane, "SLAM!")
+    SND.play("slam")
   elseif c.hover then
     lane.hoverT = c.hover
   elseif c.combo then
@@ -1578,7 +1650,7 @@ local function updateLane(lane, dt)
       invincible = true
       lane.bird:setFillColor(1, 0.85, 0.3)
       if not lane.isAI then
-        audio.play(pointSound)
+        SND.play("powerup")
       end
     elseif not died
       and math.abs(BIRD_LOCAL_X - d.simX) < DOT_HIT_RADIUS
@@ -2019,28 +2091,21 @@ local function refreshOverlay()
 
   if match.phase == "ready" then
     overlayTitle.text = "STAGE " .. STAGE.current .. ": " .. STAGE.cur().name
-    overlaySubtitle.text = "ROUND " .. match.round .. " / " .. TOTAL_ROUNDS .. "   -   TAP, CLICK, OR PRESS ESC TO START"
+    overlaySubtitle.text = "ROUND " .. match.round .. "   -   YOU " .. match.playerWins .. "  -  " .. match.aiWins .. " AI   -   BEST OF 3\nTAP, CLICK, OR PRESS ESC TO START"
   elseif match.phase == "roundover" then
-    -- the headline is who went down, since that -- not the score -- is what
-    -- ended the round
+    -- the round goes to whoever is still flying; points don't enter into it
+    local tally = "ROUNDS  YOU " .. match.playerWins .. "  -  " .. match.aiWins .. " AI"
     if match.eliminated == "both" then
-      overlayTitle.text = "BOTH ELIMINATED"
-    elseif match.eliminated == "you" then
-      overlayTitle.text = "YOU WERE ELIMINATED"
+      overlayTitle.text = "DOUBLE KNOCKOUT!"
+      overlaySubtitle.text = "NOBODY TAKES IT   -   " .. tally .. "\n(tap to fly it again)"
     else
-      overlayTitle.text = "AI ELIMINATED"
+      overlayTitle.text = match.eliminated == "ai" and "YOU TAKE ROUND " .. match.round .. "!" or "AI TAKES ROUND " .. match.round
+      overlaySubtitle.text = tally .. "\n(tap for round " .. (match.round + 1) .. ")"
     end
-    overlaySubtitle.text = "ROUND " .. match.round .. "   -   YOU " .. playerLane.score .. "  -  AI " .. aiLane.score .. "     (tap for round " .. (match.round + 1) .. ")"
   elseif match.phase == "matchover" then
-    local verdict
-    if match.playerTotal > match.aiTotal then
-      verdict = "YOU WIN THE RACE!"
-    elseif match.aiTotal > match.playerTotal then
-      verdict = "AI WINS THE RACE!"
-    else
-      verdict = "IT'S A TIE!"
-    end
-    overlayTitle.text = verdict
+    -- someone always reaches WINS_NEEDED, so there are no ties any more
+    local rounds = match.playerWins .. "-" .. match.aiWins
+    overlayTitle.text = match.won and "YOU WIN THE RACE " .. rounds .. "!" or "AI WINS THE RACE " .. rounds
     -- what the tap does next depends on how the stage went: a win goes back
     -- to the map (with the next city unlocked), anything else retries it
     local next
@@ -2051,7 +2116,7 @@ local function refreshOverlay()
     else
       next = "tap to retry " .. STAGE.cur().name
     end
-    overlaySubtitle.text = "TOTAL  YOU " .. match.playerTotal .. "  -  AI " .. match.aiTotal .. "   (best " .. match.bestTotal .. ")\n" .. next
+    overlaySubtitle.text = "JUST FOR FUN, POINTS:  YOU " .. match.playerTotal .. "  -  AI " .. match.aiTotal .. "   (best " .. match.bestTotal .. ")\n" .. next
   end
 end
 refreshOverlay()
@@ -2086,6 +2151,7 @@ onFlapInput = function()
     match.round = 1
     match.playerTotal = 0
     match.aiTotal = 0
+    match.playerWins, match.aiWins = 0, 0
   elseif match.phase == "roundover" then
     match.round = match.round + 1
   end
@@ -2098,6 +2164,7 @@ onFlapInput = function()
   FLY.rollIn, FLY.rolls = FLY.every, 0 -- and so does the fly chance
   clearPendingPipeSpawns()
   match.phase = "playing"
+  SND.music(SND.race[STAGE.cur().key])
   audio.play(swooshingSound)
   refreshOverlay()
 end
@@ -2475,6 +2542,25 @@ do
     return true
   end)
   display.newText({ parent = g, text = "PLAY", x = playX, y = playY, font = "Assets/troika.otf", fontSize = 18 })
+
+  -- DEBUG: opens every city for testing, bottom left opposite PLAY. Saved
+  -- like a real unlock (progress.txt), so it lasts across reloads; clearing
+  -- the site's data in the browser starts the tour over.
+  local dbg = display.newRoundedRect(g, left + 62, playY, 116, 30, 6)
+  dbg:setFillColor(0.55, 0.12, 0.12, 0.85)
+  dbg:setStrokeColor(1, 0.85, 0.3, 0.8)
+  dbg.strokeWidth = 2
+  STAGE.debugLabel = display.newText({ parent = g, text = "DEBUG: UNLOCK ALL", x = dbg.x, y = dbg.y, font = "Assets/troika.otf", fontSize = 11 })
+  dbg:addEventListener("tap", function()
+    if match.phase ~= "map" then return true end
+    if STAGE.unlocked < #STAGE.list then
+      STAGE.unlocked = #STAGE.list -- every city playable; Sydney stays "next"
+      STAGE.saveProgress()
+      SND.play("confirm")
+      STAGE.refreshMap()
+    end
+    return true
+  end)
 end
 
 STAGE.refreshMap = function()
@@ -2519,6 +2605,7 @@ STAGE.pick = function(i)
 end
 
 STAGE.select = function(delta)
+  SND.play("select")
   STAGE.current = math.max(1, math.min(STAGE.lastPlayable(), STAGE.current + delta))
   STAGE.refreshMap()
 end
@@ -2530,6 +2617,7 @@ STAGE.showMap = function()
     match.won = false
   end
   match.phase = "map"
+  SND.music("menu")
   STAGE.map.isVisible = true
   CHAR.park()
   STAGE.refreshMap()
@@ -2543,6 +2631,7 @@ STAGE.enter = function(i)
   STAGE.buttonLabel.text = STAGE.cur().name
   CHAR.rival = CHAR.rivalFor(i)
   CHAR.applyToLanes()
+  SND.music(SND.race[STAGE.cur().key])
   applyThemeToLane(playerLane)
   applyThemeToLane(aiLane)
   resetLane(playerLane)
@@ -2551,6 +2640,7 @@ STAGE.enter = function(i)
   match.round = 1
   match.playerTotal = 0
   match.aiTotal = 0
+  match.playerWins, match.aiWins = 0, 0
   match.won = false
   match.phase = "ready"
   refreshOverlay()
@@ -2713,15 +2803,18 @@ CHAR.pick = function(i)
     return
   end
   CHAR.current = i
+  SND.play("select")
   CHAR.refresh()
 end
 
 CHAR.select = function(delta)
   CHAR.current = (CHAR.current - 1 + delta) % #CHAR.list + 1
+  SND.play("select")
   CHAR.refresh()
 end
 
 CHAR.show = function()
+  SND.music("menu")
   match.phase = "select"
   STAGE.map.isVisible = false
   CHAR.screen.isVisible = true
@@ -2730,7 +2823,7 @@ end
 
 CHAR.confirm = function()
   CHAR.screen.isVisible = false
-  audio.play(swooshingSound)
+  SND.play("confirm")
   STAGE.showMap()
 end
 
@@ -2808,7 +2901,7 @@ CHAR.fly = function(i)
   CHAR.newFlyer(ax, ay)
   local dir = bx < ax and -1 or 1
   CHAR.flyer.xScale = 0.2 * dir
-  audio.play(wingSound)
+  SND.play("fly")
 
   local start = system.getTimer()
   local lastX, lastY = ax, ay
@@ -2912,7 +3005,7 @@ CHAR.showVS = function(i)
   local s = STAGE.list[i]
   CHAR.vsCity.text = "STAGE " .. i .. ":  " .. s.name .. ", " .. s.country
   CHAR.vs.isVisible = true
-  audio.play(swooshingSound)
+  SND.play("vs")
   CHAR.vsTimer = timer.performWithDelay(2600, function()
     CHAR.vsTimer = nil
     CHAR.skip()
@@ -3160,11 +3253,18 @@ finishRound = function()
     match.eliminated = "ai"
   end
 
-  if match.round >= TOTAL_ROUNDS then
+  if match.eliminated == "ai" then
+    match.playerWins = match.playerWins + 1
+  elseif match.eliminated == "you" then
+    match.aiWins = match.aiWins + 1
+  end
+
+  if match.playerWins >= WINS_NEEDED or match.aiWins >= WINS_NEEDED then
     match.phase = "matchover"
-    -- Beating the AI clears the stage and unlocks the next city; a tie does
-    -- not. Replaying an already-cleared city unlocks nothing new.
-    match.won = match.playerTotal > match.aiTotal
+    -- Taking the match clears the stage and unlocks the next city.
+    -- Replaying an already-cleared city unlocks nothing new.
+    match.won = match.playerWins > match.aiWins
+    SND.music(match.won and "win" or "lose")
     if match.won and STAGE.current == STAGE.unlocked then
       STAGE.unlocked = STAGE.unlocked + 1
       STAGE.saveProgress()
