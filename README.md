@@ -1244,3 +1244,77 @@ python tools/serve.py
   selected, space enters the stage overlay and starts play, and both lanes
   show the New York art with coins and flapping working. The win-to-unlock
   path and the later cities were not played through in the browser.
+
+## 2026-11-12 — AI-painted art, pilots, and the world-tour flight
+
+- **"redo the art to have better quality using my ImageGenFarm"**
+  `tools/make_ai_art.py` runs SDXL from the sibling `../ImageGenFarm` (its
+  venv and model cache, offline) and keeps candidates in
+  `../ImageGenFarm/outputs/ratcopter/`; `PICK` records the seed used for
+  each installed file.
+  - *Stage backgrounds:* img2img (strength 0.8) over the procedural
+    backgrounds, which are kept in `tools/ai_art_guides/` as layout guides,
+    so each landmark and the horizon stay above the land strip. Installed
+    at 932x1080 (2x the lane), so they are no longer stretched from 320x569
+    to the lane's 0.86 aspect.
+  - *Land strips:* SDXL with circular conv padding makes seamless band and
+    fill textures per city; they are composited into the old rim/band/fill
+    layout, one period twice, since the strip wraps every LANE_W.
+  - *Coins:* a generated rat-emblem coin, cut out; silver is its grayscale.
+  - *World map:* img2img either blurred it or moved the coastlines, which
+    must stay put for `STAGE.mapXY`. Instead, seamless ocean and parchment
+    textures are painted through the original land mask at 2x.
+  - Not redone: the rat sprite sheet (already hand-drawn, and SDXL cannot
+    keep animation frames consistent), pipes and obstacles (their art is
+    tied to hitbox geometry in `make_pipe_shapes.py`), and text UI.
+- **"Add early Street Fighter 2 style World Map selection and 4 more
+  characters each with different tapping abilities."**
+  This is an original take on that kind of flow, not a copy of that game's art. The game opens on a pilot
+  select screen; racing a city flies your ratcopter along a dotted arc from
+  the last city you raced to the new one, then a VS screen shows you
+  against that city's rival (the next pilot along from yours). A tap or Esc
+  skips both. All five pilots live in the `CHAR` table:
+
+  | Pilot | Tap ability |
+  |-------|-------------|
+  | RUFUS | steady flap (the original) |
+  | ZIPPY | a 2nd tap within 250ms boosts 1.45x; single taps 0.88x |
+  | MIMI | 0.7x lift, gravity cut to 45% for 0.25s after each tap |
+  | VOLT | every 5th tap in a row (each within 380ms) fires a free 0.4x mini-dash |
+  | TANK | 1.12x lift, 1.18x gravity; a 2nd tap within 170ms slams down |
+
+  Only the player uses these rules: the AI keeps its autopilot and wears
+  the rival's colors. Portraits are SDXL; the flying sprites are covered
+  in the next entry. The ability numbers are first-pass and untuned.
+  *Locals:* only the one `CHAR` local was added (185 of 200).
+- **"The pipes also need to be redo with new art, use different pipes based
+  on the stage's background setting. Also the rat player unit characters
+  needs better art for each character, change them based on their
+  portrait"**
+  - *Pipes:* every city now has its own skin, `city_<key>`: New York riveted
+    verdigris copper, Rio bamboo, Paris art-nouveau wrought iron, Rome
+    fluted marble, Cairo hieroglyph sandstone, Agra inlaid marble, Tokyo red
+    lacquer, Sydney weathered wooden pylon. Each is a seamless SDXL texture
+    wrapped round the outlines from `make_pipe_shapes.notch_at` (imported,
+    so the hitbox maths is shared, not copied), cylinder-shaded with a dark
+    mouth band, at 2x and quantized to 256 colours (1.4 MB for all 24). The
+    old sewer skins are no longer referenced.
+  - *Pilot sprites:* `char_<key>.png` for all five, Rufus included. Frame 1
+    of `bird.png` is recoloured to the pilot's portrait palette and
+    repainted with img2img (keeping the pose), then cut out from a green
+    backdrop; frames 2-4 are that image turned to `bird.png`'s own tilts
+    (14 and 28 degrees, measured from its frames) with the rotor mirrored on
+    alternate frames to keep the spin. The recolour script
+    (`make_characters.py`) is gone. The sprites carry each portrait's
+    colours and outfit; small headgear (Tank's hard hat, Zippy's
+    headphones) mostly did not survive at sprite scale.
+  *Checked* in headless Chrome: Mimi's sprite and New York's copper pipes in
+  play, no page errors. Other cities' pipes were only reviewed as images.
+- **"make the background color contrast softer so the actual game units
+  and obstacles stand out better. then commit and push to itch.io"**
+  `make_ai_art.soften()` runs on every installed stage background:
+  saturation x0.68, contrast x0.7, then a 14% blend toward a pale haze
+  (`BG_SATURATION`/`BG_CONTRAST`/`BG_HAZE`). Pilots, pipes, coins and the
+  ground strip are untouched, so they now sit visibly in front of the
+  scenery. Checked by compositing each city's real pipe, pilot and coin
+  over its background before and after.
