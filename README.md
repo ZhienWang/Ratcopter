@@ -1354,3 +1354,28 @@ python tools/serve.py
   site's data starts the tour over. Checked in headless Chrome: one click
   turns the route gold and the arrow keys reach Sydney. Remove the block
   after the PLAY button in the map's `do` block before a public release.
+
+## 2026-11-13 — Harder, shorter matches; new itch.io cover
+
+- **"generate a better itch.io cover image"**
+  `tools/make_cover.py`: an SDXL-painted sunset/sewer background (seed picked
+  from six), Rufus and Zippy cut from their high-res green-screen flying
+  renders with an ink outline and speed lines, and the title in Troika.
+  Writes `cover.png` (1260x1000) and `cover_630x500.png`.
+- **"Make the game harder, so a 3 round match last about 1-3 minutes max"**
+  The round ramp is packed into the first minute (lone pipes until 8s, pairs
+  by 25s, tight by 50s; drift/teeth/breathers by 10/18/30s; flies rolled
+  every 8s), and no stage runs the ramp clock slower than real time. New
+  *overtime* caps a round: from 40s to 60s real time the scroll speeds up to
+  1.3x, new openings squeeze to 0.8x and the AI gains a per-pipe crash
+  chance rising to 50%, all held at full after 60s -- so a round ends at
+  about a minute even against a perfect player. Tunable in the new Overtime
+  section of `gameSetting.csv`.
+- **"Need a sudden death mode with flies after 1:15 minutes"**
+  At 75s real time into a round (`sudden_death_at`) a SUDDEN DEATH banner
+  slams in, coins stop (so no new pipes or stars), the regular fly roll is
+  switched off and flies stream down both lanes at matching heights, one a
+  second closing to one every 0.4s over 15s, until someone is hit. The
+  banner (`FLY.sdStart`/`FLY.sdStop`) comes down when the round ends. The
+  overtime AI crash chance was lowered from 0.5 to 0.2 per pipe so strong
+  rounds can actually reach sudden death.

@@ -189,37 +189,38 @@ drift_period,3.0
 #                                 pipes, a real gap, mixed in with singles
 #   ramp_tighten_at .. _by        that gap closes from wide down to tight
 #
-# Because the clock is per round rather than per match, the later eras only
-# turn up in a run that actually lasts that long -- you have to stay alive
-# two minutes on one life to reach the tightening. Lower the numbers here to
-# see the whole curve sooner.
+# The clock is per round and a best-of-3 is meant to take 1-3 minutes, so the
+# whole curve is packed into the first minute: lone pipes for a few seconds,
+# pairs by 25s, fully tight by 50s. Later cities run this clock faster still
+# (the stage `ramp` multiplier in main.lua). Overtime, at the end of this
+# file, keeps a round from running much past a minute.
 
 # ramp_single_pipe_until: seconds during which every column has one pipe
 # only. The gentle opening.
-ramp_single_pipe_until,30
+ramp_single_pipe_until,8
 
 # ramp_two_pipe_by: seconds by which every column has both pipes. Between
 # this and ramp_single_pipe_until the two kinds are mixed, with two-pipe
 # columns getting steadily more likely. Forced to at least one second after
 # ramp_single_pipe_until.
-ramp_two_pipe_by,90
+ramp_two_pipe_by,25
 
 # ramp_tighten_at: seconds at which the opening starts shrinking from
 # ramp_gap_wide toward ramp_gap_tight.
-ramp_tighten_at,120
+ramp_tighten_at,25
 
 # ramp_tighten_by: seconds by which it has finished shrinking. Forced to at
 # least one second after ramp_tighten_at.
-ramp_tighten_by,180
+ramp_tighten_by,50
 
 # ramp_gap_wide: multiplier on pipe_gap_half_height for the whole early game,
 # up to ramp_tighten_at. Above 1 because a column with both pipes needs to be
 # more forgiving than one with a single pipe you can simply fly around.
-ramp_gap_wide,1.35
+ramp_gap_wide,1.25
 
 # ramp_gap_tight: multiplier once the shrinking is done. Below 1, so a late
 # opening is tighter than the game's own base gap.
-ramp_gap_tight,0.85
+ramp_gap_tight,0.8
 
 # ---- Phasing in the newer pipes ----
 # Drifting columns, teeth and breathers are held back and brought in on the
@@ -236,18 +237,18 @@ ramp_gap_tight,0.85
 
 # ramp_drift_from / ramp_drift_by: seconds. Drift arrives across the one-pipe
 # opening, where there is the most room to fly round a moving pipe.
-ramp_drift_from,10
-ramp_drift_by,30
+ramp_drift_from,3
+ramp_drift_by,10
 
 # ramp_teeth_from / ramp_teeth_by: seconds. Teeth join the shape roll as
 # columns start pairing up.
-ramp_teeth_from,20
-ramp_teeth_by,45
+ramp_teeth_from,6
+ramp_teeth_by,18
 
 # ramp_breathe_from / ramp_breathe_by: seconds. Breathers need both pipes, so
 # they come in once most columns have two.
-ramp_breathe_from,45
-ramp_breathe_by,90
+ramp_breathe_from,15
+ramp_breathe_by,30
 
 # ---- Star coins ----
 # Now and then a coin comes in as a spinning gold star. It sends no pipe;
@@ -271,13 +272,54 @@ star_invincible_time,3
 # off.
 
 # fly_roll_interval: seconds between rolls. Values under 1 are clamped to 1.
-fly_roll_interval,15
+fly_roll_interval,8
 
 # fly_chance_start: chance on the first roll of a round.
-fly_chance_start,0.05
+fly_chance_start,0.10
 
 # fly_chance_step: how much the chance grows with each roll after that.
-fly_chance_step,0.05
+fly_chance_step,0.10
 
 # fly_chance_max: the most the chance can reach.
-fly_chance_max,0.40
+fly_chance_max,0.50
+
+# ---- Overtime ----
+# Caps how long a round runs, so a best-of-3 takes about 1-3 minutes. Between
+# overtime_at and overtime_by seconds into a round (real seconds -- the same
+# in every city) the scroll speeds up, new openings squeeze, and the AI gets
+# an extra chance to crash at every pipe it passes, on top of its usual
+# every-5-pipes roll. All three stay at full strength after overtime_by, and
+# any round still going at sudden_death_at (below) goes to sudden death.
+
+# overtime_at / overtime_by: seconds into the round it starts / is at full.
+overtime_at,40
+overtime_by,60
+
+# overtime_speed: scroll speed multiplier at full overtime.
+overtime_speed,1.3
+
+# overtime_gap: multiplier on new openings at full overtime, on top of the
+# ramp's own ramp_gap_tight.
+overtime_gap,0.8
+
+# overtime_ai_loss: the AI's extra crash chance per pipe at full overtime.
+# Kept low so a strong round can still reach sudden death below.
+overtime_ai_loss,0.2
+
+# ---- Sudden death ----
+# At sudden_death_at seconds (real time) into a round the coins stop -- so no
+# new pipes or stars -- and flies stream down both lanes at the same heights,
+# faster and faster, until someone is hit. A "SUDDEN DEATH" banner announces
+# it. The regular fly roll above is off while it runs.
+
+# sudden_death_at: seconds into the round. 75 = 1:15.
+sudden_death_at,75
+
+# sudden_death_fly_every: seconds between flies when it starts.
+sudden_death_fly_every,1.0
+
+# sudden_death_fly_every_min: seconds between flies once fully ramped.
+sudden_death_fly_every_min,0.4
+
+# sudden_death_ramp: seconds to go from the first interval to the last.
+sudden_death_ramp,15

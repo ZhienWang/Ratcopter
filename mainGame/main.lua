@@ -63,25 +63,25 @@ local STAGE = {
   list = {
     { key = "newyork", name = "NEW YORK", country = "USA", lat = 40.7, lon = -74.0, labelUp = true,
       kit = "sewer", pipes = { "city_newyork" },
-      gap = 1.15, ramp = 0.75, hazard = 0.4, speed = 1.00, aiLoss = { 0.30, 0.45 } },
+      gap = 1.15, ramp = 1.0, hazard = 0.4, speed = 1.00, aiLoss = { 0.30, 0.45 } },
     { key = "rio", name = "RIO DE JANEIRO", country = "BRAZIL", lat = -22.9, lon = -43.2, labelUp = false,
       kit = "surface", pipes = { "city_rio" },
-      gap = 1.10, ramp = 0.9, hazard = 0.55, speed = 1.02, aiLoss = { 0.26, 0.40 } },
+      gap = 1.10, ramp = 1.1, hazard = 0.55, speed = 1.02, aiLoss = { 0.26, 0.40 } },
     { key = "paris", name = "PARIS", country = "FRANCE", lat = 48.9, lon = 2.35, labelUp = true,
       kit = "sewer", pipes = { "city_paris" },
-      gap = 1.05, ramp = 1.0, hazard = 0.7, speed = 1.04, aiLoss = { 0.22, 0.36 } },
+      gap = 1.05, ramp = 1.2, hazard = 0.7, speed = 1.04, aiLoss = { 0.22, 0.36 } },
     { key = "rome", name = "ROME", country = "ITALY", lat = 41.9, lon = 12.5, labelUp = false,
       kit = "sewer", pipes = { "city_rome" },
-      gap = 1.0, ramp = 1.15, hazard = 0.85, speed = 1.06, aiLoss = { 0.18, 0.32 } },
+      gap = 1.0, ramp = 1.3, hazard = 0.85, speed = 1.06, aiLoss = { 0.18, 0.32 } },
     { key = "cairo", name = "CAIRO", country = "EGYPT", lat = 30.0, lon = 31.2, labelUp = false,
       kit = "surface", pipes = { "city_cairo" },
-      gap = 1.0, ramp = 1.3, hazard = 1.0, speed = 1.08, aiLoss = { 0.15, 0.28 } },
+      gap = 1.0, ramp = 1.45, hazard = 1.0, speed = 1.08, aiLoss = { 0.15, 0.28 } },
     { key = "agra", name = "AGRA", country = "INDIA", lat = 27.2, lon = 78.0, labelUp = true,
       kit = "surface", pipes = { "city_agra" },
-      gap = 0.97, ramp = 1.5, hazard = 1.15, speed = 1.10, aiLoss = { 0.12, 0.24 } },
+      gap = 0.97, ramp = 1.6, hazard = 1.15, speed = 1.10, aiLoss = { 0.12, 0.24 } },
     { key = "tokyo", name = "TOKYO", country = "JAPAN", lat = 35.7, lon = 139.7, labelUp = true,
       kit = "sewer", pipes = { "city_tokyo" },
-      gap = 0.94, ramp = 1.75, hazard = 1.3, speed = 1.13, aiLoss = { 0.09, 0.20 } },
+      gap = 0.94, ramp = 1.8, hazard = 1.3, speed = 1.13, aiLoss = { 0.09, 0.20 } },
     { key = "sydney", name = "SYDNEY", country = "AUSTRALIA", lat = -33.9, lon = 151.2, labelUp = false,
       kit = "sewer", pipes = { "city_sydney" },
       gap = 0.9, ramp = 2.0, hazard = 1.5, speed = 1.16, aiLoss = { 0.06, 0.15 } },
@@ -580,6 +580,20 @@ local FLY = {
   rolls = 0, -- rolls made so far this round
 }
 
+-- Sudden death: from sudden_death_at REAL seconds into a round the coins stop
+-- (so no new pipes or stars are earned) and flies stream down both lanes, one
+-- every sudden_death_fly_every seconds, closing to sudden_death_fly_every_min
+-- over sudden_death_ramp seconds. Same heights on both sides, so it is a
+-- straight survival duel. The regular fly roll is off while it runs.
+FLY.sd = {
+  at = settingOrDefault("sudden_death_at", 75),
+  every = math.max(0.2, settingOrDefault("sudden_death_fly_every", 1.0)),
+  everyMin = math.max(0.2, settingOrDefault("sudden_death_fly_every_min", 0.4)),
+  ramp = math.max(1, settingOrDefault("sudden_death_ramp", 15)),
+  on = false, -- live this round
+  spawnIn = 0,
+}
+
 -- Original formula was the literal expression "100 + 20 * math.random(1, 10)"
 -- (gaps land on 120, 140, ... 300); each piece is now its own tunable value.
 -- ---------- Opening size, shapes and clamps (gameSetting.csv) ----------
@@ -666,8 +680,8 @@ DRIFT.period = math.max(0.5, settingOrDefault("drift_period", 3.0))
 --                              jaws -- a real gap -- mixed in with singles
 --   ramp_tighten_at..by        that gap closes from wide down to tight
 -- Note the whole curve is per round, so the later eras only turn up in a run
--- that actually lasts that long: at ramp_tighten_at = 120 you have to stay
--- alive two minutes on one life to see the gaps tighten.
+-- that actually lasts that long. The defaults pack it into the first minute,
+-- and overtime (below) keeps a round from outlasting it by much.
 local RAMP = {
   singleUntil = settingOrDefault("ramp_single_pipe_until", 30),
   twoBy = settingOrDefault("ramp_two_pipe_by", 90),
@@ -680,6 +694,24 @@ local RAMP = {
 -- backwards pair would make rampLerp divide by a negative span.
 RAMP.twoBy = math.max(RAMP.singleUntil + 1, RAMP.twoBy)
 RAMP.tightenBy = math.max(RAMP.tightenAt + 1, RAMP.tightenBy)
+
+-- ---------- Overtime (gameSetting.csv) ----------
+-- Caps how long a round can run. From overtime_at to overtime_by REAL
+-- seconds into a round (not the stage-scaled ramp clock, so every city gets
+-- the same cap) the scroll speeds up, openings squeeze and the AI picks up an
+-- extra per-pipe chance to crash on top of its usual aiLoss roll. All three
+-- hold at full strength past overtime_by, so even a perfect player sees the
+-- AI go down a few pipes later: a round tops out at about a minute and a
+-- best-of-3 at about three.
+RAMP.ot = {
+  at = settingOrDefault("overtime_at", 40),
+  by = settingOrDefault("overtime_by", 60),
+  speed = settingOrDefault("overtime_speed", 1.3),
+  gap = settingOrDefault("overtime_gap", 0.8),
+  aiLoss = math.max(0, math.min(1, settingOrDefault("overtime_ai_loss", 0.5))),
+}
+RAMP.ot.by = math.max(RAMP.ot.at + 1, RAMP.ot.by)
+RAMP.real = 0 -- real seconds into the round; reset and advanced alongside roundElapsed
 
 -- Seconds into the current round. Reset by onFlapInput when a round starts
 -- and advanced by gameLoop; both lanes read the same number, so the two
@@ -707,6 +739,12 @@ end
 -- are still arriving, closing down to tight once past ramp_tighten_at.
 local function rampGapScale()
   return rampLerp(roundElapsed, RAMP.tightenAt, RAMP.tightenBy, RAMP.gapWide, RAMP.gapTight)
+    * rampLerp(RAMP.real, RAMP.ot.at, RAMP.ot.by, 1, RAMP.ot.gap)
+end
+
+-- 0..1: how far into overtime the round is.
+RAMP.overtime = function()
+  return rampLerp(RAMP.real, RAMP.ot.at, RAMP.ot.by, 0, 1)
 end
 
 -- The newer pipe kinds are held back and phased in on the same round clock,
@@ -1535,7 +1573,8 @@ local function updateLane(lane, dt)
     dashStep = math.min(lane.dashRemaining, (DASH_DISTANCE / DASH_TRANSITION_TIME) * dt)
     lane.dashRemaining = lane.dashRemaining - dashStep
   end
-  local scrollThisTick = SCROLL_SPEED * STAGE.cur().speed * dt + dashStep
+  local scrollThisTick = SCROLL_SPEED * STAGE.cur().speed * dt
+    * (1 + (RAMP.ot.speed - 1) * RAMP.overtime()) + dashStep
 
   -- Star invincibility: the bird glows gold while it lasts and blinks for
   -- the last STAR.blinkFrom seconds as a warning.
@@ -1611,6 +1650,11 @@ local function updateLane(lane, dt)
         if math.random() < lossChance then
           died = true
         end
+      end
+      -- overtime: every pipe also rolls, rising to RAMP.ot.aiLoss
+      if lane.isAI and not invincible and not died
+        and math.random() < RAMP.ot.aiLoss * RAMP.overtime() then
+        died = true
       end
     end
 
@@ -2160,8 +2204,10 @@ onFlapInput = function()
   resetLane(aiLane)
   setDashIndicatorReady(true)
   roundElapsed = 0 -- the difficulty ramp starts over with every round
+  RAMP.real = 0
   nextDotSpawnIn = rollNextDotSpawnIn()
   FLY.rollIn, FLY.rolls = FLY.every, 0 -- and so does the fly chance
+  FLY.sdStop()
   clearPendingPipeSpawns()
   match.phase = "playing"
   SND.music(SND.race[STAGE.cur().key])
@@ -3277,7 +3323,42 @@ finishRound = function()
   else
     match.phase = "roundover"
   end
+  FLY.sdStop() -- take the banner down before the result overlay
   refreshOverlay()
+end
+
+-- ---------- Sudden death ----------
+-- Turned on by gameLoop at FLY.sd.at, off again when the round ends.
+FLY.sdStart = function()
+  FLY.sd.on, FLY.sd.spawnIn = true, 0
+  SND.play("vs")
+  local g = display.newGroup()
+  local y = SCREEN_TOP + 70
+  local shadow = display.newText({ parent = g, text = "SUDDEN DEATH", x = screenCenterX + 4, y = y + 4, font = "Assets/troika.otf", fontSize = 46 })
+  shadow:setFillColor(0.15, 0, 0.05)
+  local t = display.newText({ parent = g, text = "SUDDEN DEATH", x = screenCenterX, y = y, font = "Assets/troika.otf", fontSize = 46 })
+  t:setFillColor(1, 0.25, 0.2)
+  local sub = display.newText({ parent = g, text = "DODGE THE FLIES!", x = screenCenterX, y = y + 38, font = "Assets/troika.otf", fontSize = 18 })
+  sub:setFillColor(1, 0.9, 0.6)
+  g:toFront()
+  -- slam in, then settle to a small pulsing tag that stays up for the round
+  g.xScale, g.yScale = 2.2, 2.2
+  g.x, g.y = screenCenterX * (1 - 2.2), y * (1 - 2.2)
+  transition.to(g, { time = 300, xScale = 1, yScale = 1, x = 0, y = 0, transition = easing.outBack })
+  FLY.sdBanner = g
+  FLY.sdPulse = timer.performWithDelay(400, function()
+    if FLY.sdBanner then t.alpha = (t.alpha < 1) and 1 or 0.55 end
+  end, 0)
+end
+
+FLY.sdStop = function()
+  FLY.sd.on = false
+  if FLY.sdPulse then timer.cancel(FLY.sdPulse); FLY.sdPulse = nil end
+  if FLY.sdBanner then
+    transition.cancel(FLY.sdBanner)
+    FLY.sdBanner:removeSelf()
+    FLY.sdBanner = nil
+  end
 end
 
 -- ---------- Main loop ----------
@@ -3291,9 +3372,14 @@ local function gameLoop()
   if match.phase ~= "playing" then return end
 
   roundElapsed = roundElapsed + TICK_DT * STAGE.cur().ramp -- later stages run the ramp faster
+  RAMP.real = RAMP.real + TICK_DT
+
+  if not FLY.sd.on and RAMP.real >= FLY.sd.at then
+    FLY.sdStart()
+  end
 
   nextDotSpawnIn = nextDotSpawnIn - TICK_DT
-  if nextDotSpawnIn <= 0 then
+  if nextDotSpawnIn <= 0 and not FLY.sd.on then -- no coins in sudden death
     nextDotSpawnIn = rollNextDotSpawnIn()
     local targetLane = (math.random() < 0.5) and playerLane or aiLane
     if targetLane.alive then
@@ -3303,8 +3389,17 @@ local function gameLoop()
 
   -- Fly roll: real seconds rather than the stage-scaled ramp clock, so it
   -- is every FLY.every seconds on every stage.
+  if FLY.sd.on then
+    FLY.sd.spawnIn = FLY.sd.spawnIn - TICK_DT
+    if FLY.sd.spawnIn <= 0 then
+      FLY.sd.spawnIn = rampLerp(RAMP.real, FLY.sd.at, FLY.sd.at + FLY.sd.ramp, FLY.sd.every, FLY.sd.everyMin)
+      local y = CEIL_LIMIT + 30 + math.random() * (LAND_TOP - CEIL_LIMIT - 60)
+      FLY.spawn(playerLane, y)
+      FLY.spawn(aiLane, y)
+    end
+  end
   FLY.rollIn = FLY.rollIn - TICK_DT
-  if FLY.rollIn <= 0 then
+  if FLY.rollIn <= 0 and not FLY.sd.on then
     FLY.rollIn = FLY.rollIn + FLY.every
     FLY.rolls = FLY.rolls + 1
     local chance = math.min(FLY.chanceMax, FLY.chanceStart + FLY.chanceStep * (FLY.rolls - 1))
