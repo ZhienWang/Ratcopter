@@ -1179,3 +1179,69 @@ python tools/serve.py
   Chrome, a build with every column an obstacle showed pyramids and humps
   riding in on both lanes; a theme switch re-skinned every obstacle in the
   harness (16 of 16).
+
+---
+
+## 2026-12-15 — commit `TBD` ("Turn coins into cheese that fills a meter and fires pipe waves")
+
+- **"Change coin to a cheese you eat, then add a meter that when it's full
+  then it generates the pipes, rebalance game based on this"**
+
+  *Cheese, eaten.* The gold coin is gone; a wedge of cheese
+  (`Assets/cheese.png`, drawn by the new `tools/make_cheese.py` at 22x22 and
+  doubled, the coin's size and pixel scale) rides in the same way. Flying
+  through one is a bite: it shrinks into the rat's mouth over 0.12s with a
+  short two-bite chomp (`Sounds/sfx_chomp.wav`, synthesized by
+  `tools/make_chomp.py`, player only, like the flap). `gold.png` is deleted.
+
+  *The meter.* Each lane has a cheese meter under its name: an icon and one
+  cell per slice, lit yellow as cheese is eaten. When it fills it flashes
+  white, empties, and fires a WAVE of pipes at the other lane: a big wheel
+  of cheese marked "x3" bounces from the meter across to the other lane's
+  right edge over 1.2s (with the old launch boom), and all of the wave's
+  pipes are generated as it lands, queued back to back at normal pipe
+  spacing. One pipe per coin is gone; obstacles now come in bursts with
+  breathing room between. The meter starts every round empty.
+
+  *The AI eats on purpose.* It used to pick up coins only when one sat on its
+  line through a gap. With a meter to fill, that made its waves far rarer
+  than yours, so it now steers for cheese -- only cheese at least 70px
+  (scaled) before the next column, so it is never pulled off line at a pipe,
+  and only 60% of pieces (`AI_FOOD.appetite`, rolled once per cheese), which
+  is the knob for how often it sends you a wave. Run with the AI's handicap
+  roll switched off, 300 rounds: it never crashed chasing cheese.
+
+  *Rebalance.* New `gameSetting.csv` settings replace the coin rate:
+  `cheese_spawn_interval_min/max` (0.4-0.8s, was 0.7-1.4 for coins),
+  `cheese_meter_size` (3) and `cheese_wave_pipes` (3). Balanced with a
+  headless harness that runs the real main.lua against stubbed Solar2D
+  calls, with a player bot on real gravity and flap, 125ms reaction lag and
+  a noisy flap threshold, which goes for cheese when no pipe is close.
+  Per round, averaged over 3 x 400 rounds:
+
+  | | before (coins) | after (cheese) |
+  |---|---|---|
+  | round length | 26s | 20s |
+  | first pipe in either lane | 5.1s | 6.7s |
+  | pipes passed, you / AI | 3.8 / 6.0 | 4.5 / 4.7 |
+  | you eliminated first | 79% | 82% |
+
+  Waiting for a full meter pushes the first pipe later, which the faster
+  cheese mostly makes up for; a 4-slice meter left lanes empty for 8s. The
+  AI eating on purpose sends you about as many pipes as you send it, so the
+  scores, which the AI used to lead by 2 a round, are now level. Rounds are
+  shorter because pipes arrive three at a time. Tried and passed over:
+  meter 4 / wave 4 (first pipe 7.3s, a 10-pipe round), meter 3 / wave 2
+  (too sparse), appetite 0.7 (AI eats more than you).
+
+  *Locals.* `main()` is at Lua's 200-local limit, so the settings live in a
+  `CHEESE` and an `AI_FOOD` table. The eleven coin locals they replaced are
+  gone, so `main()` ends up six locals lighter, room for later work.
+
+  *The harness is kept* in `tools/balance_sim/`: `python tools/balance_sim/sim.py
+  mainGame 400 1` plays 400 rounds on seed 1 and prints the numbers above.
+  It needs `lupa` like the build does.
+
+  *How it was checked.* The repacked HTML5 build in Chrome: cheese riding
+  in on both lanes, the AI's meter filling to 2 of 3, the "x3" wheel bouncing
+  into your lane and a pipe arriving behind it, no script errors.

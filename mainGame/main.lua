@@ -2,8 +2,9 @@
 -- Ratcopter: Sewer Race
 -- Two side-by-side lanes (you on the left, an AI companion on the
 -- right with horizontally-flipped artwork). Neither lane spawns pipes on
--- its own: every pipe on your screen was earned by the AI collecting a
--- coin, and every pipe on the AI's screen was earned by you.
+-- its own: both rats eat cheese to fill a meter, and a full meter fires a
+-- wave of pipes into the OTHER lane -- every pipe on your screen was sent by
+-- the AI's appetite, and every pipe on the AI's screen was sent by yours.
 -- The match is 5 rounds; whoever has the higher accumulated
 -- score after round 5 wins.
 -- ============================================================
@@ -52,17 +53,17 @@ local function jawImage(skin, shape)
 end
 
 -- ---------- Sounds ----------
-local dieSound, hitSound, pointSound, swooshingSound, wingSound, boomSound
+local dieSound, hitSound, pointSound, swooshingSound, wingSound, boomSound, chompSound
 
--- The coin-launch sound gets a channel to itself. Every other audio.play in
--- this file auto-allocates a channel, and reserving channel 1 keeps those
--- allocations away from it -- which buys two things: the softer volume set
--- here applies to the coin alone instead of bleeding into the flap/point/hit
--- effects, and every pickup can retrigger this one channel so the sound
--- repeats on each coin earned rather than the second one landing on top of
--- a copy still playing.
-local COIN_SOUND_CHANNEL = 1
-local COIN_SOUND_VOLUME = 0.3 -- against 1.0 for everything else
+-- The wave-launch sound (a full cheese meter firing pipes at the other lane)
+-- gets a channel to itself. Every other audio.play in this file
+-- auto-allocates a channel, and reserving channel 1 keeps those allocations
+-- away from it -- which buys two things: the softer volume set here applies
+-- to the launch alone instead of bleeding into the flap/point/hit effects,
+-- and every launch can retrigger this one channel rather than landing on top
+-- of a copy still playing. One table, not two locals: main() is at Lua's
+-- 200-local limit.
+local LAUNCH_SOUND = { channel = 1, volume = 0.3 } -- volume against 1.0 for everything else
 
 local function loadSounds()
   dieSound = audio.loadSound("Sounds/sfx_die.caf")
@@ -71,18 +72,18 @@ local function loadSounds()
   swooshingSound = audio.loadSound("Sounds/sfx_swooshing.caf")
   wingSound = audio.loadSound("Sounds/sfx_wing.caf")
   boomSound = audio.loadSound("Sounds/sfx_boom.mp3")
+  chompSound = audio.loadSound("Sounds/sfx_chomp.wav")
 
-  audio.reserveChannels(COIN_SOUND_CHANNEL)
-  audio.setVolume(COIN_SOUND_VOLUME, { channel = COIN_SOUND_CHANNEL })
+  audio.reserveChannels(LAUNCH_SOUND.channel)
+  audio.setVolume(LAUNCH_SOUND.volume, { channel = LAUNCH_SOUND.channel })
 end
 
--- Plays the coin-launch sound, restarting it if it's still going. audio.play
--- on a busy channel is refused rather than queued, so without the stop a coin
--- earned while the previous one is still sounding would be silent -- and at
--- the current spawn rate two pickups inside one sound's length is common.
-local function playCoinSound()
-  audio.stop(COIN_SOUND_CHANNEL)
-  audio.play(boomSound, { channel = COIN_SOUND_CHANNEL })
+-- Plays the wave-launch sound, restarting it if it's still going. audio.play
+-- on a busy channel is refused rather than queued, so without the stop a
+-- launch while the previous one is still sounding would be silent.
+local function playLaunchSound()
+  audio.stop(LAUNCH_SOUND.channel)
+  audio.play(boomSound, { channel = LAUNCH_SOUND.channel })
 end
 
 -- ---------- Constants (one lane's local coordinate space, 0..LANE_W) ----------
@@ -296,10 +297,10 @@ local HOLD_DASH_DELAY_MAX_MS = 600
 local HOLD_DASH_DELAY_DEFAULT_MS = 200
 
 -- ---------- Game settings (externalized to gameSetting.csv so the pipe
--- gap formula, the pipe-to-pipe spacing and the coin rate can all be tuned
+-- gap formula, the pipe-to-pipe spacing and the cheese rate can all be tuned
 -- without touching code) ----------
--- Sits up here, above every constant that reads it, because the coin spawn
--- rate just below is now the first of them.
+-- Sits up here, above every constant that reads it, because the cheese
+-- settings just below are now the first of them.
 -- File format is "setting,value" rows (a header row is skipped since it
 -- doesn't parse as a number). A missing file or a missing individual key
 -- falls back to the hardcoded default at its own call site, so a malformed
@@ -327,42 +328,51 @@ local function settingOrDefault(key, default)
   return v
 end
 
--- ---------- Coins ----------
--- A pickup that scrolls in from the right exactly like a pipe. Touching one
--- neither gains nor costs the collector any points -- it's an attack
--- instead: COIN_PIPE_DELAY seconds later, one pipe is generated in the
--- OTHER lane (the player collecting a coin puts a pipe on the AI's screen,
--- and vice versa). Since pipes never spawn on their own any more (see
--- "On-demand pipes" below), coins are the only thing that puts an obstacle
--- on either screen. A coin that scrolls past untouched just fizzles.
-local DOT_SIZE = 22 * LANE_SCALE
-local DOT_HIT_RADIUS = 22 * LANE_SCALE -- generous relative to DOT_SIZE/2 since it's a small target flown past at speed
--- The wait before each coin is rolled uniformly between these two, both
--- tunable in gameSetting.csv. The defaults are the original 3.5-7.0s window
--- divided by 5: with pipes now coming only from coins, the original rate
--- left both lanes near-empty, and even 3x was sparse enough that a round
--- could end 0-0 with barely a pipe to clear.
-local DOT_SPAWN_MIN_INTERVAL = settingOrDefault("coin_spawn_interval_min", 0.7)
--- Clamped up to the min rather than trusted as-is: a max below it would
--- make rollNextDotSpawnIn return negative waits and spawn a coin every
--- single tick, which is a silent flood rather than the loud startup error a
--- bad gap_roll_min/max pair produces.
-local DOT_SPAWN_MAX_INTERVAL = math.max(DOT_SPAWN_MIN_INTERVAL,
-  settingOrDefault("coin_spawn_interval_max", 1.4))
--- How long after a coin is collected the opposing lane's pipe shows up.
--- This doubles as the flight time of the animation below, so the coin lands
--- exactly as the pipe it earned scrolls in.
-local COIN_PIPE_DELAY = 1.0 -- seconds
-
--- The collected coin doesn't just vanish: it's knocked out of its lane and
--- bounces across to the right edge of the OTHER lane -- the point that
--- lane's pipes scroll in from -- so a player can see an obstacle coming and
--- who sent it, the way a Tetris garbage line telegraphs itself before it
--- lands. Both directions animate: your pickup flies right into the AI's
--- lane, the AI's flies left into yours.
-local COIN_FLIGHT_HOPS = 3 -- arcs traced on the way across
-local COIN_FLIGHT_HOP_HEIGHT = 80 * LANE_SCALE
-local COIN_FLIGHT_SPINS = 2 -- full rotations over the trip
+-- ---------- Cheese and the cheese meter ----------
+-- Cheese scrolls in from the right exactly like a pipe, and the rat eats
+-- whatever it flies through. Eating one neither gains nor costs points: it
+-- adds one slice to that lane's cheese meter, and when the meter is full it
+-- empties into a WAVE -- `wavePipes` pipes fired into the OTHER lane at once
+-- (your full meter fills the AI's screen, and vice versa). Pipes never spawn
+-- on their own (see "On-demand pipes" below), so the meters are the only
+-- thing that puts an obstacle on either screen. Cheese that scrolls past
+-- uneaten is simply gone.
+--
+-- Everything lives in one table: main() is at Lua's 200-local limit.
+local CHEESE = {
+  size = 24 * LANE_SCALE,
+  -- generous relative to size/2: a small target flown past at speed
+  hitRadius = 24 * LANE_SCALE,
+  -- The wait before each cheese is rolled between these two (seconds), and
+  -- each one goes to one lane picked at random. Faster than the coins were
+  -- (0.7-1.4s): it now takes a whole meter of cheese to send anything, so at
+  -- the old rate a round opened with ten-plus seconds of empty lanes.
+  -- Balanced by simulation; see the README entry for 2026-12-15.
+  spawnMin = settingOrDefault("cheese_spawn_interval_min", 0.4),
+  spawnMax = settingOrDefault("cheese_spawn_interval_max", 0.8),
+  -- Slices that fill the meter, and pipes one full meter sends.
+  meterSize = math.max(1, math.floor(settingOrDefault("cheese_meter_size", 3))),
+  wavePipes = math.max(1, math.floor(settingOrDefault("cheese_wave_pipes", 3))),
+  -- How long a wave takes to cross to the other lane. This doubles as the
+  -- flight time of the animation below, so the wave lands exactly as its
+  -- first pipe starts scrolling in.
+  waveDelay = 1.2,
+  -- The wave doesn't just appear: a big wheel of cheese is lobbed out of the
+  -- meter and bounces across to the right edge of the OTHER lane -- the point
+  -- that lane's pipes scroll in from -- so a player can see the wave coming
+  -- and who sent it, the way a Tetris garbage line telegraphs itself.
+  flightHops = 3, -- arcs traced on the way across
+  flightHopHeight = 80 * LANE_SCALE,
+  flightSpins = 2, -- full rotations over the trip
+  flightScale = 2.2, -- the wheel is drawn this many cheeses big
+  -- How long the meter flashes when it fires, and how long a bite takes to
+  -- disappear into the rat's mouth.
+  flashTime = 0.6,
+  biteTime = 0.12,
+}
+-- Clamped up to the min rather than trusted as-is: a max below it would make
+-- rollNextCheeseSpawnIn return negative waits and spawn every single tick.
+CHEESE.spawnMax = math.max(CHEESE.spawnMin, CHEESE.spawnMax)
 
 -- Original formula was the literal expression "100 + 20 * math.random(1, 10)"
 -- (gaps land on 120, 140, ... 300); each piece is now its own tunable value.
@@ -543,9 +553,9 @@ end
 
 -- ---------- On-demand pipes ----------
 -- Nothing spawns pipes on a timer or rides a pre-built course: a lane stays
--- completely empty until the OPPOSING lane's bird collects a coin, which
--- generates exactly one pipe here COIN_PIPE_DELAY seconds later (queued in
--- updateLane, spawned by gameLoop). The two lanes therefore no longer fly
+-- completely empty until the OPPOSING lane's rat fills its cheese meter,
+-- which fires a wave of CHEESE.wavePipes pipes here CHEESE.waveDelay seconds
+-- later (queued in updateLane, spawned by gameLoop). The two lanes therefore no longer fly
 -- an identical shared course -- each one's obstacles are whatever the other
 -- player earned for it -- so pipes are per-lane display objects created and
 -- destroyed on demand rather than three recycled slots reading a shared
@@ -556,7 +566,7 @@ end
 -- minimum), but every pipe_spacing_interval_min..max pipes one gap gets
 -- stretched by a random pipe_spacing_expand_min..max fraction so the rhythm
 -- isn't perfectly uniform. Since spawns are now driven by each lane's own
--- coin traffic instead of one shared course, the "pipes to go until the
+-- cheese traffic instead of one shared course, the "pipes to go until the
 -- next stretched gap" counter is per-lane state (lane.pipesUntilWideGap)
 -- rather than a single shared one.
 local PIPE_SPACING_INTERVAL_MIN = settingOrDefault("pipe_spacing_interval_min", 2)
@@ -685,8 +695,14 @@ local function newLane(isAI)
     pipes = {},
     pipeGroup = nil,
     pipesUntilWideGap = rollPipesUntilWideGap(),
-    dots = {},
-    dotGroup = nil,
+    cheese = {},
+    cheeseGroup = nil,
+    -- the cheese meter: slices eaten towards the next wave, its display
+    -- (built in buildLaneVisuals), and the countdown of its firing flash
+    meter = 0,
+    meterCells = nil,
+    meterFlash = 0,
+    eaten = 0, -- cheese eaten this round, for the record
     bird = nil,
     background = nil,
     land = nil,
@@ -727,13 +743,13 @@ local function buildLaneVisuals(lane)
   lane.pipeGroup = display.newGroup()
   g:insert(lane.pipeGroup)
 
-  -- Coins need the same treatment for the same reason: spawned straight into
-  -- `g` they landed on top of the bird, the score and the lane label (a coin
-  -- can sit as high as CEIL_LIMIT, which is level with the score readout).
-  -- Their own group, inserted after the pipes', keeps them above the pipes
-  -- and behind everything built below.
-  lane.dotGroup = display.newGroup()
-  g:insert(lane.dotGroup)
+  -- Cheese needs the same treatment for the same reason: spawned straight
+  -- into `g` it landed on top of the bird, the score and the lane label
+  -- (cheese can sit as high as CEIL_LIMIT, level with the score readout).
+  -- Its own group, inserted after the pipes', keeps it above the pipes and
+  -- behind everything built below.
+  lane.cheeseGroup = display.newGroup()
+  g:insert(lane.cheeseGroup)
 
   -- the AI flies a whitened recolor of the same sprite sheet (a plain
   -- grayscale tint reads as pale gray, not white, since the fur's mid-tones
@@ -765,6 +781,39 @@ local function buildLaneVisuals(lane)
   lane.label.x = laneDisplayX(lane, LANE_W / 2)
   lane.label.y = 88
   lane.label:setFillColor(1, 1, 1)
+
+  -- The cheese meter, under the label: a cheese icon and one cell per slice,
+  -- lit as they are eaten. Like the text it is never flipped, so it reads
+  -- left to right in both lanes.
+  local cellW, cellH, cellGap = 22, 12, 4
+  local barW = CHEESE.meterSize * cellW + (CHEESE.meterSize - 1) * cellGap
+  local barLeft = LANE_W / 2 - barW / 2 + 12
+  local barY = 114
+  local back = display.newRoundedRect(g, barLeft + barW / 2, barY, barW + 8, cellH + 8, 5)
+  back:setFillColor(0, 0, 0, 0.55)
+  local icon = display.newImageRect(g, "Assets/cheese.png", 22, 22)
+  icon.x = barLeft - 18
+  icon.y = barY
+  lane.meterCells = {}
+  for i = 1, CHEESE.meterSize do
+    local cell = display.newRect(g, barLeft + (i - 1) * (cellW + cellGap) + cellW / 2, barY, cellW, cellH)
+    lane.meterCells[i] = cell
+  end
+end
+
+-- Lights the first lane.meter cells cheese-yellow and the rest dim. While
+-- the meter is flashing after firing, every cell blinks white instead.
+local function refreshMeter(lane)
+  local blinkOn = lane.meterFlash > 0 and math.floor(lane.meterFlash * 10) % 2 == 0
+  for i, cell in ipairs(lane.meterCells) do
+    if blinkOn then
+      cell:setFillColor(1, 1, 1)
+    elseif i <= lane.meter then
+      cell:setFillColor(1, 0.8, 0.18)
+    else
+      cell:setFillColor(0.25, 0.22, 0.15, 0.9)
+    end
+  end
 end
 
 local function applyThemeToLane(lane)
@@ -807,15 +856,20 @@ local function resetLane(lane)
   lane.dashCooldownRemaining = 0
   lane.dashRemaining = 0
 
-  for _, d in ipairs(lane.dots) do
-    d.display:removeSelf()
+  for _, c in ipairs(lane.cheese) do
+    c.display:removeSelf()
   end
-  lane.dots = {}
+  lane.cheese = {}
+  -- the meter starts every round empty, like the lanes
+  lane.meter = 0
+  lane.meterFlash = 0
+  lane.eaten = 0
+  refreshMeter(lane)
 
   lane.landSimX = LANE_W
 
   -- every round opens on a completely clear lane: the first pipe only shows
-  -- up once the other lane's bird has collected a coin
+  -- up once the other lane's rat has filled its cheese meter
   for _, p in ipairs(lane.pipes) do
     p:removeSelf()
   end
@@ -877,15 +931,14 @@ local function laneCollides(lane, pipe)
   return false
 end
 
--- Clearance kept between a coin and a pipe, so neither rides in on top of
--- (or visually touching) the other -- half a pipe's width plus the coin's
--- own full size. Pipes and coins are placed by independent spawners now,
--- rather than coins being slotted into a course the pipes already defined,
--- so each has to be nudged clear of the other explicitly.
-local COIN_PIPE_CLEARANCE = PIPE_HALF_W + DOT_SIZE
+-- Clearance kept between a cheese and a pipe, so neither rides in on top of
+-- (or visually touching) the other -- half a pipe's width plus the cheese's
+-- own full size. Pipes and cheese are placed by independent spawners, so
+-- each has to be nudged clear of the other explicitly.
+CHEESE.clearance = PIPE_HALF_W + CHEESE.size
 
 -- Slides `simX` right until it clears every entry of the lists passed after
--- it (any lists of things carrying a .simX) by COIN_PIPE_CLEARANCE. Walking
+-- it (any lists of things carrying a .simX) by CHEESE.clearance. Walking
 -- them in ascending order means one pass settles it: each push can only move
 -- simX further right, i.e. toward entries not yet checked. Takes several
 -- lists because a spot usually has to clear both kinds of object at once,
@@ -899,20 +952,20 @@ local function pushClearOf(simX, ...)
   end
   table.sort(xs)
   for _, x in ipairs(xs) do
-    if math.abs(x - simX) < COIN_PIPE_CLEARANCE then
-      simX = x + COIN_PIPE_CLEARANCE
+    if math.abs(x - simX) < CHEESE.clearance then
+      simX = x + CHEESE.clearance
     end
   end
   return simX
 end
 
--- True when nothing in `others` sits within COIN_PIPE_CLEARANCE of `simX`.
+-- True when nothing in `others` sits within CHEESE.clearance of `simX`.
 -- Used where a spot has to be accepted or rejected as-is rather than nudged:
--- pushing a between-the-pipes coin to the right would shove it through the
+-- pushing a between-the-pipes cheese to the right would shove it through the
 -- pipe the midpoint was measured from.
 local function isClearOf(simX, others)
   for _, o in ipairs(others) do
-    if math.abs(o.simX - simX) < COIN_PIPE_CLEARANCE then
+    if math.abs(o.simX - simX) < CHEESE.clearance then
       return false
     end
   end
@@ -920,18 +973,18 @@ local function isClearOf(simX, others)
 end
 
 -- Generates one pipe in `lane`, riding in from off-screen right exactly the
--- way course pipes used to. Called only by the delayed coin payoff in
+-- way course pipes used to. Called only by a landing cheese wave in
 -- gameLoop -- nothing spawns pipes on a timer. The spacing rules are kept
 -- by placing it a full nextPipeSpacing() behind the lane's current
 -- rightmost pipe whenever that already sits further out than the normal
--- spawn point, so a lane fed a burst of coins gets its pipes queued up at
+-- spawn point, so a lane hit by a wave gets its pipes queued up at
 -- proper spacing instead of stacked on top of each other.
 local function spawnPipe(lane)
   -- A pipe is a group holding two jaws, not a single image: the opening
   -- between them is set at runtime rather than baked into the picture, which
   -- is what lets a clamp close. The group's own y doubles as the centre of
   -- the opening, exactly as the old image's y did, so everything that reads
-  -- p.y (the AI's target, coin placement) is unchanged.
+  -- p.y (the AI's target, cheese placement) is unchanged.
   local p = display.newGroup()
   lane.pipeGroup:insert(p)
   p.scored = false
@@ -1069,7 +1122,7 @@ local function spawnPipe(lane)
     spacing = spacing + (rightmost.halfW - PIPE_HALF_W) + (p.halfW - PIPE_HALF_W)
     simX = math.max(simX, rightmost.simX + spacing)
   end
-  simX = pushClearOf(simX, lane.dots)
+  simX = pushClearOf(simX, lane.cheese)
   p.simX = simX
 
   p.xScale = lane.isAI and -1 or 1
@@ -1077,17 +1130,16 @@ local function spawnPipe(lane)
   lane.pipes[#lane.pipes + 1] = p
 end
 
--- Spawns one coin into `lane`. The preferred spot is the midpoint of an
--- open gap between two of the lane's pipes that's still ahead of the bird:
+-- Spawns one cheese into `lane`. The preferred spot is the midpoint of an
+-- open gap between two of the lane's pipes that's still ahead of the rat:
 -- since PIPE_SPACING is much wider than a pipe's own PIPE_HALF_W, a
 -- midpoint is clear of both regardless of y, instead of landing on top of
 -- one or too close to be grabbable. Requiring the gap to be ahead of the
--- bird keeps a coin from appearing behind it, already uncatchable. A lane
--- now routinely holds fewer than two pipes (they only exist while the other
--- lane is collecting coins), so with no such gap available the coin simply
--- rides in from the usual off-screen spawn point instead, pushed clear of
--- anything already out there.
-local function spawnDot(lane)
+-- rat keeps cheese from appearing behind it, already out of reach. A lane
+-- often holds fewer than two pipes (they only arrive in waves), so with no
+-- such gap available the cheese simply rides in from the usual off-screen
+-- spawn point instead, pushed clear of anything already out there.
+local function spawnCheese(lane)
   local pipesByX = {}
   for _, p in ipairs(lane.pipes) do
     pipesByX[#pipesByX + 1] = p
@@ -1098,11 +1150,11 @@ local function spawnDot(lane)
   for i = 1, #pipesByX - 1 do
     local a, b = pipesByX[i], pipesByX[i + 1]
     local midX = (a.simX + b.simX) / 2
-    -- ...and clear of any coin already sitting there. Without this a coin
-    -- riding in from off-screen and a later coin placed at a midpoint could
-    -- land on exactly the same spot -- two coins drawn as one, both
-    -- collected by a single pass, sending two pipes for one visible pickup.
-    if midX > BIRD_LOCAL_X + 40 and isClearOf(midX, lane.dots) then
+    -- ...and clear of any cheese already sitting there. Without this a
+    -- cheese riding in from off-screen and a later one placed at a midpoint
+    -- could land on exactly the same spot -- two drawn as one, both eaten in
+    -- a single pass.
+    if midX > BIRD_LOCAL_X + 40 and isClearOf(midX, lane.cheese) then
       candidates[#candidates + 1] = { a = a, b = b, simX = midX }
     end
   end
@@ -1115,35 +1167,34 @@ local function spawnDot(lane)
     local aimB = pipeAim(pick.b)
     y = (aimA + aimB) / 2 + math.random(-20, 20)
   else
-    simX = pushClearOf(PIPE_SPAWN_X, lane.pipes, lane.dots)
+    simX = pushClearOf(PIPE_SPAWN_X, lane.pipes, lane.cheese)
     y = randomGapY() + math.random(-20, 20)
   end
   -- Clamped to the ground's surface (LAND_TOP), not GROUND_LIMIT -- that's
-  -- the deeper death line the bird can sink into, and a coin spawned that
-  -- low would visually land inside the dirt. The coin is drawn from its
-  -- centre, so the limit is half a coin above the surface: clamping the
-  -- centre to LAND_TOP itself still buried the bottom half of it.
-  y = math.max(CEIL_LIMIT, math.min(LAND_TOP - DOT_SIZE / 2, y))
+  -- the deeper death line the rat can sink into, and cheese spawned that low
+  -- would visually land inside the dirt. It is drawn from its centre, so the
+  -- limit is half a cheese above the surface.
+  y = math.max(CEIL_LIMIT, math.min(LAND_TOP - CHEESE.size / 2, y))
 
-  local img = display.newImageRect(lane.dotGroup, "Assets/gold.png", DOT_SIZE, DOT_SIZE)
+  local img = display.newImageRect(lane.cheeseGroup, "Assets/cheese.png", CHEESE.size, CHEESE.size)
   img.xScale = lane.isAI and -1 or 1
   img.x = laneDisplayX(lane, simX)
   img.y = y
 
-  lane.dots[#lane.dots + 1] = { simX = simX, y = y, display = img }
+  lane.cheese[#lane.cheese + 1] = { simX = simX, y = y, display = img }
 end
 
--- Coin payoffs queued by updateLane (below): one entry per collected coin,
--- holding the lane that collected it and the countdown left before the
--- OTHER lane gets its pipe. updateLane can't resolve "the other lane" or
--- spawn into it itself: it's defined before playerLane/aiLane exist as
--- locals, so referencing them directly here would silently resolve as
--- globals instead (the same pitfall AI_LOSS_CHECK_PIPES hit once, see the
--- README). gameLoop ticks these down every frame -- deliberately on the
--- game's own clock rather than via timer.performWithDelay, so a pending
--- pipe freezes along with everything else while the keybind menu is open,
--- and is dropped cleanly when a round resets.
-local pendingPipeSpawns = {}
+-- Waves queued by updateLane (below): one entry per full meter, holding the
+-- lane that fired it and the countdown left before the OTHER lane gets its
+-- pipes. updateLane can't resolve "the other lane" or spawn into it itself:
+-- it's defined before playerLane/aiLane exist as locals, so referencing them
+-- directly here would silently resolve as globals instead (the same pitfall
+-- AI_LOSS_CHECK_PIPES hit once, see the README). gameLoop ticks these down
+-- every frame -- deliberately on the game's own clock rather than via
+-- timer.performWithDelay, so a wave in flight freezes along with everything
+-- else while the keybind menu is open, and is dropped cleanly when a round
+-- resets.
+local pendingWaves = {}
 
 local function flapLane(lane)
   if not lane.alive then return end
@@ -1202,7 +1253,7 @@ local function updateLane(lane, dt)
 
     -- A clamp squeezes shut on its way across. The countdown only runs once
     -- the pipe is actually on screen, so one queued up behind a burst of
-    -- coins arrives at the same stage of closing as any other rather than
+    -- a wave arrives at the same stage of closing as any other rather than
     -- having quietly shut while it waited off to the right.
     if p.clamping and p.simX <= LANE_W + PIPE_HALF_W and p.clampT < CLAMP.closeTime then
       p.clampT = math.min(CLAMP.closeTime, p.clampT + dt)
@@ -1255,37 +1306,57 @@ local function updateLane(lane, dt)
     end
   end
 
-  for i = #lane.dots, 1, -1 do
-    local d = lane.dots[i]
-    d.simX = d.simX - scrollThisTick
-    d.display.x = laneDisplayX(lane, d.simX)
+  -- The cheese meter's firing flash runs on the game clock with the rest.
+  if lane.meterFlash > 0 then
+    lane.meterFlash = math.max(0, lane.meterFlash - dt)
+    refreshMeter(lane)
+  end
 
-    local remove = false
-    if d.simX < -60 then
-      remove = true -- missed -- scrolled off unclaimed, so no pipe is earned
+  for i = #lane.cheese, 1, -1 do
+    local c = lane.cheese[i]
+    c.simX = c.simX - scrollThisTick
+    c.display.x = laneDisplayX(lane, c.simX)
+
+    if c.simX < -60 then
+      -- scrolled off uneaten
+      c.display:removeSelf()
+      table.remove(lane.cheese, i)
     elseif not died
-      and math.abs(BIRD_LOCAL_X - d.simX) < DOT_HIT_RADIUS
-      and math.abs(lane.bird.y - d.y) < DOT_HIT_RADIUS
+      and math.abs(BIRD_LOCAL_X - c.simX) < CHEESE.hitRadius
+      and math.abs(lane.bird.y - c.y) < CHEESE.hitRadius
     then
-      -- collecting it neither adds to nor takes from this lane's score; it
-      -- queues a pipe for the OTHER lane, COIN_PIPE_DELAY seconds out.
-      -- fromSimX/fromY are where the flight animation starts from, captured
-      -- here because the coin itself is removed on the next line. The launch
-      -- sound is played by beginCoinFlight rather than here, so that it
-      -- fires for the AI's pickups too -- being sent a pipe should be as
-      -- audible as sending one.
-      remove = true
-      pendingPipeSpawns[#pendingPipeSpawns + 1] = {
-        from = lane,
-        remaining = COIN_PIPE_DELAY,
-        fromSimX = d.simX,
-        fromY = d.y,
-      }
-    end
+      -- Eaten: it neither adds to nor takes from this lane's score, it fills
+      -- one cell of the meter. The bite is a quick shrink into the rat's
+      -- mouth rather than a pop, and the cheese leaves the list at once so it
+      -- can't be eaten twice while it shrinks.
+      table.remove(lane.cheese, i)
+      local img = c.display
+      transition.to(img, {
+        time = CHEESE.biteTime * 1000,
+        x = BIRD_LOCAL_X + 10 * LANE_SCALE, y = lane.bird.y,
+        xScale = 0.1 * img.xScale, yScale = 0.1, alpha = 0,
+        onComplete = function() img:removeSelf() end,
+      })
+      lane.eaten = lane.eaten + 1
+      lane.meter = lane.meter + 1
+      if not lane.isAI then
+        audio.play(chompSound)
+      end
 
-    if remove then
-      d.display:removeSelf()
-      table.remove(lane.dots, i)
+      if lane.meter >= CHEESE.meterSize then
+        -- Full: the meter empties into a wave of pipes for the OTHER lane,
+        -- CHEESE.waveDelay seconds out. The launch sound is played by
+        -- beginWaveFlight rather than here, so that it fires for the AI's
+        -- waves too -- being sent pipes should be as audible as sending them.
+        lane.meter = 0
+        lane.meterFlash = CHEESE.flashTime
+        pendingWaves[#pendingWaves + 1] = {
+          from = lane,
+          remaining = CHEESE.waveDelay,
+          pipes = CHEESE.wavePipes,
+        }
+      end
+      refreshMeter(lane)
     end
   end
 
@@ -1341,6 +1412,19 @@ local AI_BOB_AMPLITUDE = 32
 local AI_BOB_GAP_RATIO = AI_BOB_AMPLITUDE / GAP_HALF_H
 local AI_BOB_SPEED = 3.5 -- radians/sec, ~1.8s per full bob cycle
 
+-- The AI eats too. It used to touch coins only when one happened to sit on
+-- its line through a gap; with a meter to fill that left its waves far
+-- rarer than yours, so it now steers for cheese -- but only cheese that
+-- comes well before the next column, so it is never pulled out of line just
+-- as it reaches a pipe. Not every piece: `appetite` is the chance it goes
+-- for any given one, rolled once per cheese, which is the main knob on how
+-- often the AI sends you a wave.
+local AI_FOOD = {
+  reach = 240 * LANE_SCALE,  -- how far ahead it starts steering for cheese
+  margin = 70 * LANE_SCALE,  -- room it keeps between the cheese and the next column
+  appetite = 0.6,
+}
+
 local function updateAI(lane, dt)
   if not lane.alive then return end
 
@@ -1363,12 +1447,28 @@ local function updateAI(lane, dt)
   -- closed to this tick -- and not off the old fixed number.
   local aimY, aimHalf = LANE_H * 0.42, GAP_HALF_H
   if target then aimY, aimHalf = pipeAim(target) end
+
+  -- Cheese before the next column takes over the aim (see AI_FOOD).
+  local food = nil
+  for _, c in ipairs(lane.cheese) do
+    local dx = c.simX - BIRD_LOCAL_X
+    if c.aiWants == nil then c.aiWants = math.random() < AI_FOOD.appetite end
+    if c.aiWants and dx > 0 and dx < AI_FOOD.reach
+      and (not target or c.simX < target.simX - target.halfW - AI_FOOD.margin)
+      and (not food or c.simX < food.simX) then
+      food = c
+    end
+  end
+  local tracked = target
+  if food then
+    aimY, aimHalf, tracked = food.y, GAP_HALF_H, food
+  end
   -- A breather comes round to its tightest every period, and sizing the
   -- wander off how open it is *this* tick leaves the bird out near the edge
   -- when the jaws come back in -- the harness lost the AI to breathers that
   -- way more than to anything else. So it wanders only as far as the
   -- tightest breath allows.
-  if target and target.breathing then
+  if tracked == target and target and target.breathing then
     aimHalf = math.min(aimHalf, target.gapHalfBase * BREATHE.gapMin)
   end
   local amplitude = math.min(AI_BOB_AMPLITUDE, aimHalf * AI_BOB_GAP_RATIO)
@@ -1382,10 +1482,10 @@ local function updateAI(lane, dt)
   -- counted while it is still the same pipe, or switching to the next one
   -- would read as one enormous tick of motion.
   local aimV = 0
-  if target and target == lane.aiLastTarget then
+  if tracked and tracked == lane.aiLastTarget then
     aimV = (aimY - lane.aiLastAimY) / dt
   end
-  lane.aiLastTarget, lane.aiLastAimY = target, aimY
+  lane.aiLastTarget, lane.aiLastAimY = tracked, aimY
 
   local error = targetY - lane.bird.y
   local desiredV = math.max(-AI_CAP, math.min(AI_CAP, error * AI_KP + aimV))
@@ -1432,13 +1532,13 @@ local function otherLane(lane)
   return lane.isAI and playerLane or aiLane
 end
 
--- ---------- Coin flight (the cross-lane "sent garbage") ----------
+-- ---------- Wave flight (the cross-lane "sent garbage") ----------
 -- Each lane's frame is a display.newContainer, which clips its contents, so
--- a coin travelling between lanes cannot live in either lane's group -- it
--- would be cut off at the lane edge. Flights ride in this top-level group
--- instead, created here so it sits directly above both lane frames and the
--- divider, and below every HUD element built further down.
-local coinFlightGroup = display.newGroup()
+-- a wheel of cheese travelling between lanes cannot live in either lane's
+-- group -- it would be cut off at the lane edge. Flights ride in this
+-- top-level group instead, created here so it sits directly above both lane
+-- frames and the divider, and below every HUD element built further down.
+local waveFlightGroup = display.newGroup()
 
 -- Lane-local coordinates out to screen coordinates. A lane frame is centered
 -- on screen and its content group is offset by half the lane, which works out
@@ -1454,58 +1554,66 @@ local function laneScreenY(localY)
   return SCREEN_TOP + localY
 end
 
--- Starts the visual for one queued payoff: a coin lifted out of the lane
--- that collected it, at the exact spot it was taken, aimed at the ground at
--- the far right edge of the opposing lane.
-local function beginCoinFlight(pending)
+-- Starts the visual for one queued wave: a big wheel of cheese lobbed out of
+-- the firing lane's meter, aimed at the ground at the far right edge of the
+-- opposing lane, with the number of pipes it carries riding on it.
+local function beginWaveFlight(pending)
   local target = otherLane(pending.from)
-  local img = display.newImageRect(coinFlightGroup, "Assets/gold.png", DOT_SIZE, DOT_SIZE)
+  local group = display.newGroup()
+  waveFlightGroup:insert(group)
+  local size = CHEESE.size * CHEESE.flightScale
+  local wheel = display.newImageRect(group, "Assets/cheese.png", size, size)
+  local count = display.newText({ parent = group, text = "x" .. pending.pipes, x = 0, y = size * 0.62,
+    font = "Assets/troika.otf", fontSize = 18 })
+  count:setFillColor(1, 0.85, 0.25)
   pending.flight = {
-    display = img,
-    x0 = laneScreenX(pending.from, pending.fromSimX),
-    y0 = laneScreenY(pending.fromY),
+    display = group,
+    wheel = wheel,
+    x0 = laneScreenX(pending.from, LANE_W / 2),
+    y0 = laneScreenY(114),
     x1 = laneScreenX(target, LANE_W),
     y1 = laneScreenY(LAND_TOP),
   }
-  img.x, img.y = pending.flight.x0, pending.flight.y0
-  playCoinSound()
+  group.x, group.y = pending.flight.x0, pending.flight.y0
+  playLaunchSound()
 end
 
--- Advances a flight to `t` -- 0 at the pickup, 1 as the pipe lands. x is a
+-- Advances a flight to `t` -- 0 at the meter, 1 as the wave lands. x is a
 -- straight run across; y falls toward the ground line while a decaying |sin|
--- lifts it into COIN_FLIGHT_HOPS successively smaller arcs, so it reads as a
--- coin skipping across the screen rather than gliding over it. Both ends are
--- exact: the arc term is zero at t=0 and t=1, leaving y0 and y1 untouched.
-local function updateCoinFlight(flight, t)
-  local arc = math.abs(math.sin(t * math.pi * COIN_FLIGHT_HOPS)) * COIN_FLIGHT_HOP_HEIGHT * (1 - t)
+-- lifts it into CHEESE.flightHops successively smaller arcs, so it reads as
+-- a wheel bouncing across the screen rather than gliding over it. Both ends
+-- are exact: the arc term is zero at t=0 and t=1. Only the wheel spins, not
+-- the count riding on it.
+local function updateWaveFlight(flight, t)
+  local arc = math.abs(math.sin(t * math.pi * CHEESE.flightHops)) * CHEESE.flightHopHeight * (1 - t)
   flight.display.x = flight.x0 + (flight.x1 - flight.x0) * t
   flight.display.y = flight.y0 + (flight.y1 - flight.y0) * t - arc
-  flight.display.rotation = t * 360 * COIN_FLIGHT_SPINS
+  flight.wheel.rotation = t * 360 * CHEESE.flightSpins
 end
 
-local function endCoinFlight(pending)
+local function endWaveFlight(pending)
   if pending.flight then
     pending.flight.display:removeSelf()
     pending.flight = nil
   end
 end
 
--- Drops every queued payoff along with its coin, so a flight left over from
+-- Drops every queued wave along with its wheel, so a flight left over from
 -- the previous round can't land into a lane that has since been rebuilt or
--- leave its coin stranded mid-screen.
-local function clearPendingPipeSpawns()
-  for _, pending in ipairs(pendingPipeSpawns) do
-    endCoinFlight(pending)
+-- leave its wheel stranded mid-screen.
+local function clearPendingWaves()
+  for _, pending in ipairs(pendingWaves) do
+    endWaveFlight(pending)
   end
-  pendingPipeSpawns = {}
+  pendingWaves = {}
 end
 
--- Counts down to the next steal-dot spawn; re-rolled after each spawn and
--- at the start of every round (see onFlapInput below).
-local function rollNextDotSpawnIn()
-  return DOT_SPAWN_MIN_INTERVAL + math.random() * (DOT_SPAWN_MAX_INTERVAL - DOT_SPAWN_MIN_INTERVAL)
+-- Counts down to the next cheese spawn; re-rolled after each spawn and at
+-- the start of every round (see onFlapInput below).
+local function rollNextCheeseSpawnIn()
+  return CHEESE.spawnMin + math.random() * (CHEESE.spawnMax - CHEESE.spawnMin)
 end
-local nextDotSpawnIn = rollNextDotSpawnIn()
+local nextCheeseSpawnIn = rollNextCheeseSpawnIn()
 
 -- ---------- Input plumbing (forward-declared; the full body is assigned
 -- further down once refreshOverlay exists, but the tap catcher needs to be
@@ -1707,8 +1815,8 @@ onFlapInput = function()
   resetLane(aiLane)
   setDashIndicatorReady(true)
   roundElapsed = 0 -- the difficulty ramp starts over with every round
-  nextDotSpawnIn = rollNextDotSpawnIn()
-  clearPendingPipeSpawns()
+  nextCheeseSpawnIn = rollNextCheeseSpawnIn()
+  clearPendingWaves()
   match.phase = "playing"
   audio.play(swooshingSound)
   refreshOverlay()
@@ -2192,21 +2300,21 @@ end
 -- ---------- Main loop ----------
 local function gameLoop()
   if menuOpen then return end -- freeze the action while the keybind menu is open
-  -- Nothing ticks outside a live round: the payoff/flight pass below is part
+  -- Nothing ticks outside a live round: the wave/flight pass below is part
   -- of the action too, so it stops with the rest of it rather than bouncing
-  -- coins across a finished round's overlay and dropping pipes into two
+  -- cheese across a finished round's overlay and dropping pipes into two
   -- frozen lanes. Whatever is still queued is destroyed by
-  -- clearPendingPipeSpawns when the next round starts.
+  -- clearPendingWaves when the next round starts.
   if match.phase ~= "playing" then return end
 
   roundElapsed = roundElapsed + TICK_DT
 
-  nextDotSpawnIn = nextDotSpawnIn - TICK_DT
-  if nextDotSpawnIn <= 0 then
-    nextDotSpawnIn = rollNextDotSpawnIn()
+  nextCheeseSpawnIn = nextCheeseSpawnIn - TICK_DT
+  if nextCheeseSpawnIn <= 0 then
+    nextCheeseSpawnIn = rollNextCheeseSpawnIn()
     local targetLane = (math.random() < 0.5) and playerLane or aiLane
     if targetLane.alive then
-      spawnDot(targetLane)
+      spawnCheese(targetLane)
     end
   end
 
@@ -2230,20 +2338,25 @@ local function gameLoop()
     return
   end
 
-  -- Delayed coin payoffs: the collected coin bounces across to the opposing
-  -- lane over COIN_PIPE_DELAY, and the pipe is generated at the moment it
-  -- lands. Walked back-to-front so a payoff can be dropped as it fires.
-  for i = #pendingPipeSpawns, 1, -1 do
-    local pending = pendingPipeSpawns[i]
+  -- Waves in flight: the wheel bounces across to the opposing lane over
+  -- CHEESE.waveDelay, and its pipes are generated the moment it lands --
+  -- all of them at once, which spawnPipe queues up behind each other at
+  -- normal spacing. Walked back-to-front so a wave can be dropped as it
+  -- lands.
+  for i = #pendingWaves, 1, -1 do
+    local pending = pendingWaves[i]
     if not pending.flight then
-      beginCoinFlight(pending) -- first tick this payoff has been seen
+      beginWaveFlight(pending) -- first tick this wave has been seen
     end
     pending.remaining = pending.remaining - TICK_DT
-    updateCoinFlight(pending.flight, 1 - math.max(0, pending.remaining) / COIN_PIPE_DELAY)
+    updateWaveFlight(pending.flight, 1 - math.max(0, pending.remaining) / CHEESE.waveDelay)
     if pending.remaining <= 0 then
-      endCoinFlight(pending)
-      spawnPipe(otherLane(pending.from))
-      table.remove(pendingPipeSpawns, i)
+      endWaveFlight(pending)
+      local target = otherLane(pending.from)
+      for _ = 1, pending.pipes do
+        spawnPipe(target)
+      end
+      table.remove(pendingWaves, i)
     end
   end
 end
