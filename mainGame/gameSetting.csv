@@ -52,23 +52,30 @@ pipe_spacing_expand_min,0.20
 # widened gap, e.g. 0.30 = at most 30% wider than the normal minimum.
 pipe_spacing_expand_max,1.50
 
-# ---- Coin spawn rate ----
-# Coins are the only thing that puts pipes on either screen -- collecting one
-# generates a pipe in the OTHER lane a second later, and nothing else spawns
-# pipes at all -- so this is effectively the obstacle rate for both lanes.
-# The wait before each coin is picked at random between the two values below.
-# Lower them for more coins (and so more pipes on both sides), raise them for
-# emptier lanes. The defaults are the game's original 3.5-7.0 second window
-# divided by 5.
+# ---- Cheese and the cheese meter ----
+# Cheese is the only thing that puts pipes on either screen. Each rat eats
+# the cheese it flies through, one slice of its cheese meter per piece; when
+# the meter is full it empties and fires a WAVE of pipes into the OTHER lane.
+# So these four numbers together set how many obstacles both lanes see, and
+# how bunched up they arrive.
 
-# coin_spawn_interval_min: shortest possible wait before the next coin, in
-# seconds.
-coin_spawn_interval_min,0.7
+# cheese_spawn_interval_min / _max: the wait before each cheese, in seconds,
+# picked at random between the two. Each cheese goes to one lane at random,
+# so each lane sees one about every 1.2s at the defaults. Lower them for more
+# cheese (and so more waves on both sides). _max is clamped up to _min.
+# Faster than the old coins (0.7-1.4): it now takes a whole meter to send
+# anything, and at the old rate a round opened on 10+ seconds of empty lanes.
+cheese_spawn_interval_min,0.4
+cheese_spawn_interval_max,0.8
 
-# coin_spawn_interval_max: longest possible wait before the next coin, in
-# seconds. Must be at least coin_spawn_interval_min -- a smaller value is
-# clamped up to it, since a negative wait would spawn a coin every frame.
-coin_spawn_interval_max,1.4
+# cheese_meter_size: cheese eaten to fill the meter. Smaller sends waves
+# sooner; at 3 the first wave of a round typically lands about 7s in.
+cheese_meter_size,3
+
+# cheese_wave_pipes: pipes one full meter sends. They arrive back to back at
+# the usual pipe spacing. Equal to cheese_meter_size keeps one pipe per
+# cheese eaten, the rate the coins used to give.
+cheese_wave_pipes,3
 
 # ---- Opening size ----
 # Half the height of the gap a pipe leaves, in pixels, measured from the
@@ -117,7 +124,7 @@ ground_obstacle_chance,0.25
 # jaws: a shaped tip on top of a closing opening stacks two narrowings and
 # can leave nothing to fly through, so the shape roll is skipped for them.
 # The countdown only runs while the pipe is on screen, so one queued up
-# behind a burst of coins does not arrive already shut.
+# behind the rest of its wave does not arrive already shut.
 
 # clamp_pipe_chance: chance from 0 to 1 that a pipe is a clamp. Rolled before
 # the shape roll above. 0 turns clamps off entirely.
